@@ -86,7 +86,7 @@ struct ContentView: View {
                         Text("home.appsOnly").font(.footnote).foregroundStyle(.secondary)
                     }
                     if ["save_failed", "interval_save_failed", "selection_save_failed",
-                        "selection_decode_failed", "selection_read_failed"].contains(model.lastResult) {
+                        "selection_decode_failed", "selection_read_failed", "shared_diagnostic_write_failed"].contains(model.lastResult) {
                         Text("home.saveIssue").font(.footnote)
                     }
                     Divider()

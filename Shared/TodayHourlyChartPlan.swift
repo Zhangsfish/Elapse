@@ -12,6 +12,7 @@ struct TodayHourlyChartPlan {
     let end: Date
     let hourTicks: [Date]
     let hasClockChange: Bool
+    let repeatedHourStarts: Set<Date>
 
     /// In a tie, show the first actual peak. Repeated civil hours remain
     /// distinct, since their absolute Date values differ.
@@ -31,9 +32,14 @@ struct TodayHourlyChartPlan {
         // Keep the domain edge clear of a tick for an hour that hasn't begun.
         let span = hourEnd.timeIntervalSince(dayStart) / 3600
         let step = span <= 5 ? 1 : span <= 10 ? 2 : span <= 20 ? 4 : 6
-        hourTicks = stride(from: 0, to: Int(ceil(span)), by: step).compactMap { offset in
+        let hours = (0..<Int(ceil(span))).compactMap { offset in
             calendar.date(byAdding: .hour, value: offset, to: dayStart)
         }
+        // Use every elapsed hour to detect an ambiguous tick, even when only
+        // one of the repeated local hours survives the sparse axis stride.
+        let civilHours = Dictionary(grouping: hours) { calendar.component(.hour, from: $0) }
+        repeatedHourStarts = Set(civilHours.values.filter { $0.count > 1 }.joined())
+        hourTicks = stride(from: 0, to: hours.count, by: step).map { hours[$0] }
         bars = buckets.compactMap { hour, seconds in
             guard hour >= dayStart, hour <= now, seconds.isFinite, seconds > 0 else { return nil }
             return TodayHourlyBar(start: hour, seconds: seconds)

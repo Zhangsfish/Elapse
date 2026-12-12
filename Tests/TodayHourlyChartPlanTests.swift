@@ -16,6 +16,11 @@ final class TodayHourlyChartPlanTests: XCTestCase {
         XCTAssertEqual(plan.bars.map(\.start), [first, second])
         XCTAssertEqual(plan.peak?.start, first)
         XCTAssertEqual(plan.hourTicks, [day, first, second])
+        XCTAssertEqual(plan.repeatedHourStarts, Set([first, second]))
+        let later = TodayHourlyChartPlan(buckets: [:], now: day.addingTimeInterval(7 * 3600), calendar: calendar)
+        XCTAssertFalse(later.hourTicks.contains(first))
+        XCTAssertTrue(later.hourTicks.contains(second))
+        XCTAssertTrue(later.repeatedHourStarts.contains(second))
     }
 
     func testSpringForwardSkipsMissingCivilHourAndKeepsPartialHour() throws {
@@ -26,6 +31,7 @@ final class TodayHourlyChartPlanTests: XCTestCase {
         let plan = TodayHourlyChartPlan(buckets: [day: 30, day.addingTimeInterval(7200): 92],
                                         now: now, calendar: calendar)
         XCTAssertTrue(plan.hasClockChange)
+        XCTAssertTrue(plan.repeatedHourStarts.isEmpty)
         XCTAssertEqual(plan.hourTicks.map { calendar.component(.hour, from: $0) }, [0, 1, 3])
         XCTAssertEqual(plan.peak?.seconds, 92)
         XCTAssertLessThan(try XCTUnwrap(plan.hourTicks.last), plan.end)

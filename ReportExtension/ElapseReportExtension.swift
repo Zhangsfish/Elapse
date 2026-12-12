@@ -173,23 +173,37 @@ private struct TodayReportView: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let total = durationText(configuration.totalDuration)
+        return VStack(alignment: .leading, spacing: 6) {
             Text("report.total")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(tide)
-            Text(durationText(configuration.totalDuration))
-                .font(.system(size: totalSize, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .minimumScaleFactor(0.68)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .fixedSize(horizontal: false, vertical: true)
-            if let updated = configuration.lastUpdatedDate {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("report.updated")
-                    Text(updated, format: .dateTime.hour().minute())
-                        .monospacedDigit()
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: total).fixedSize()
+                // Both supported duration formats separate hours and minutes
+                // with a space. Keep each number next to its own unit.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(total.split(separator: " "), id: \.self) { unit in
+                        Text(verbatim: String(unit))
+                            .minimumScaleFactor(0.68)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .font(.caption)
+            }
+            .font(.system(size: totalSize, weight: .medium, design: .rounded))
+            .monospacedDigit()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: total))
+            if let updated = configuration.lastUpdatedDate {
+                rowLayout {
+                    Text("report.updated")
+                    if Calendar.current.isDate(updated, inSameDayAs: configuration.chart.start) {
+                        Text(updated, format: .dateTime.hour().minute())
+                    } else {
+                        Text(updated, format: .dateTime.month().day().hour().minute())
+                    }
+                }
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
         }
@@ -217,8 +231,18 @@ private struct TodayReportView: View {
             .chartXScale(domain: plan.start...plan.end)
             .chartYScale(domain: 0...plan.maximumSeconds)
             .chartXAxis {
-                AxisMarks(values: plan.hourTicks) { _ in
-                    AxisValueLabel(format: .dateTime.hour())
+                AxisMarks(values: plan.hourTicks) { tick in
+                    AxisValueLabel {
+                        if let date = tick.as(Date.self) {
+                            VStack(spacing: 1) {
+                                Text(date, format: .dateTime.hour())
+                                if plan.repeatedHourStarts.contains(date) {
+                                    Text(date, format: .dateTime.timeZone(.localizedGMT(.short)))
+                                }
+                            }
+                            .font(.caption2.monospacedDigit())
+                        }
+                    }
                 }
             }
             .chartYAxis {

@@ -140,7 +140,7 @@ if (cd "$secret_dir" && xcrun altool --upload-app -f "$ipa" -t ios \
   --apiKey "$APP_STORE_CONNECT_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID") \
   > "$upload_log" 2>&1; then
   echo "S00_TF_UPLOAD_ACCEPTED version=$version build=$build_number code_sha=$code_sha"
-  if ! swift scripts/s00_testflight_status.swift "$key_file" "$build_number"; then
+  if ! swift scripts/s00_testflight_status.swift "$key_file" "$build_number" "$version"; then
     echo 'S00_TF_UPLOAD_ACCEPTED_PROCESSING_OR_GROUP_UNCONFIRMED'
     exit 1
   fi

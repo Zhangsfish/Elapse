@@ -2,7 +2,7 @@ name: Everwhile 0.2 Release film captures
 on:
   push:
     branches: [codex/everwhile-0-2-refresh]
-    paths: ['App/**', 'Shared/**', 'Localization/**', 'project.yml', '.github/workflows/refresh-captures.yml']
+    paths: ['App/**', 'Shared/**', 'ReportExtension/**', 'Localization/**', 'project.yml', '.github/workflows/refresh-captures.yml']
   workflow_dispatch:
 permissions:
   contents: read

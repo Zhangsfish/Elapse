@@ -24,7 +24,13 @@ final class ElapseModel: ObservableObject {
     @Published private(set) var lastErrorCode: String?
 
     private let center = DeviceActivityCenter()
-    private let pulseStore: PulseExperimentStore?
+    private var pulseStore: PulseExperimentStore?
+    // If a registration rollback itself cannot be written to the App Group,
+    // remember only that configuration's opaque ID until Stop or replacement.
+    private static let failedRegistrationKey = "elapse.uncommittedRegistrationFailure"
+    private var failedRegistrationID: String? {
+        didSet { UserDefaults.standard.set(failedRegistrationID, forKey: Self.failedRegistrationKey) }
+    }
     private let logger = Logger(subsystem: "com.zhangsfish.elapse", category: "setup")
     private let selectionKey = "elapse.familyActivitySelection"
     private static let intervalKey = "elapse.pulseIntervalMinutes"
@@ -40,7 +46,7 @@ final class ElapseModel: ObservableObject {
             ?? DayPulsePlan.defaultIntervalMinutes
         statusMessage = restored.message
         lastResult = restored.result
-        pulseStore = try? PulseExperimentStore.live()
+        failedRegistrationID = UserDefaults.standard.string(forKey: Self.failedRegistrationKey)
         if center.activities.contains(.elapseDaily) {
             center.stopMonitoring([.elapseDaily])
             statusMessage = "旧版监控已停止；请使用新实验重新开始。"
@@ -234,7 +240,7 @@ final class ElapseModel: ObservableObject {
     }
 
     var canChangeSelection: Bool {
-        !pulseSnapshot.monitoringDesired && !actualRegistrationPresent
+        pulseStoreStatus == "ready" && !pulseSnapshot.monitoringDesired && !actualRegistrationPresent
     }
 
     var canChangeInterval: Bool { canChangeSelection }
@@ -286,16 +292,31 @@ final class ElapseModel: ObservableObject {
     }
 
     func refreshExperimentState() {
+        // Container creation may have failed before the first unlock. Retry on
+        // foreground and manual refresh instead of caching a nil store forever.
+        if pulseStore == nil { pulseStore = try? PulseExperimentStore.live() }
         guard let pulseStore else {
             pulseStoreStatus = "group_unavailable"
             isMonitoring = false
-            actualRegistrationPresent = false
+            actualRegistrationPresent = center.activities.contains {
+                $0 == .elapseDaily || $0.rawValue.hasPrefix(PulsePlan.activityPrefix)
+            }
             observedRegisteredEventCount = nil
             systemScheduleRepeatsDaily = nil
             return
         }
         do {
-            pulseSnapshot = try pulseStore.read()
+            var snapshot = try pulseStore.read()
+            if let failedID = failedRegistrationID {
+                if snapshot.experimentID == failedID, snapshot.monitoringDesired, snapshot.phase != .failed {
+                    // Never recover a known failed start from an older .starting
+                    // snapshot. A later Stop/new configuration wins over this ID.
+                    snapshot.markRegistrationFailed(id: failedID, errorCode: "shared_diagnostic_write_failed")
+                } else {
+                    failedRegistrationID = nil
+                }
+            }
+            pulseSnapshot = snapshot
             pulseStoreStatus = "ready"
             if let id = pulseSnapshot.experimentID {
                 let activity = DeviceActivityName(PulsePlan.activityName(for: id))
@@ -374,7 +395,15 @@ final class ElapseModel: ObservableObject {
             statusMessage = "所选 App 配置不可用；监控已停止，请检查选择后显式重新开始。"
         case .keepRegistration:
             if let id = pulseSnapshot.experimentID, pulseSnapshot.phase == .starting {
-                try? pulseStore.update { $0.markRegistered(id: id) }
+                do {
+                    try pulseStore.update { $0.markRegistered(id: id) }
+                } catch {
+                    if !ownedActivities.isEmpty { center.stopMonitoring(ownedActivities) }
+                    recordRegistrationFailure(id: id, code: "shared_diagnostic_write_failed", store: pulseStore)
+                    lastResult = "shared_diagnostic_write_failed"
+                    refreshExperimentState()
+                    return
+                }
             }
             let currentName = pulseSnapshot.experimentID.map { PulsePlan.activityName(for: $0) } ?? ""
             let stray = ownedActivities.filter {
@@ -536,6 +565,12 @@ final class ElapseModel: ObservableObject {
                 )
             }
         } catch {
+            // Automatic recovery was requested only for a mismatched or missing
+            // registration. Never keep presenting that old configuration as on.
+            if recoveryReason != nil, let priorID = pulseSnapshot.experimentID {
+                if !previousActivities.isEmpty { center.stopMonitoring(previousActivities) }
+                recordRegistrationFailure(id: priorID, code: "shared_diagnostic_write_failed", store: pulseStore)
+            }
             statusMessage = "新配置状态无法保存；监控未启动。"
             lastResult = "shared_diagnostic_write_failed"
             refreshExperimentState()
@@ -547,7 +582,7 @@ final class ElapseModel: ObservableObject {
         if !previousActivities.isEmpty { center.stopMonitoring(previousActivities) }
         guard !center.activities.contains(where: { previousActivities.contains($0) }) else {
             let code = "old_monitor_still_registered"
-            try? pulseStore.update { $0.markRegistrationFailed(id: experimentID, errorCode: code) }
+            recordRegistrationFailure(id: experimentID, code: code, store: pulseStore)
             lastErrorCode = code
             lastResult = "recovery_failed_no_retry_loop"
             statusMessage = "旧登记未能退出；没有启动新监控。"
@@ -579,7 +614,7 @@ final class ElapseModel: ObservableObject {
                 center.stopMonitoring([activity])
                 let code = observedCount == plan.eventCount
                     ? "registered_schedule_mismatch" : "registered_event_count_mismatch"
-                try? pulseStore.update { $0.markRegistrationFailed(id: experimentID, errorCode: code) }
+                recordRegistrationFailure(id: experimentID, code: code, store: pulseStore)
                 refreshExperimentState()
                 lastErrorCode = code
                 lastResult = "registration_not_confirmed"
@@ -590,6 +625,7 @@ final class ElapseModel: ObservableObject {
                 try pulseStore.update { $0.markRegistered(id: experimentID) }
             } catch {
                 center.stopMonitoring([activity])
+                recordRegistrationFailure(id: experimentID, code: "shared_diagnostic_write_failed", store: pulseStore)
                 statusMessage = "监控已停止：实验登记状态无法保存。"
                 lastResult = "shared_diagnostic_write_failed"
                 refreshExperimentState()
@@ -603,13 +639,22 @@ final class ElapseModel: ObservableObject {
             logger.notice("Recurring monitoring registration succeeded; current interval evidence separate")
         } catch {
             lastErrorCode = Self.safeRegistrationErrorCode(error)
-            try? pulseStore.update {
-                $0.markRegistrationFailed(id: experimentID, errorCode: lastErrorCode ?? "unknown")
-            }
+            recordRegistrationFailure(id: experimentID, code: lastErrorCode ?? "unknown", store: pulseStore)
             refreshExperimentState()
             lastResult = "registration_failed"
             statusMessage = "监控登记失败（错误代码 \(lastErrorCode ?? "未知")）。"
             logger.error("Monitoring start failed; code=\(self.lastErrorCode ?? "unknown", privacy: .public)")
+        }
+    }
+
+    private func recordRegistrationFailure(id: String, code: String, store: PulseExperimentStore) {
+        do {
+            try store.update { snapshot in
+                guard snapshot.monitoringDesired, snapshot.experimentID == id else { return }
+                snapshot.markRegistrationFailed(id: id, errorCode: code)
+            }
+        } catch {
+            failedRegistrationID = id
         }
     }
 
@@ -633,11 +678,12 @@ final class ElapseModel: ObservableObject {
         refreshExperimentState()
         guard let pulseStore else {
             statusMessage = "共享状态不可写，不能确认关闭自动恢复意图。"
-            lastResult = "shared_diagnostic_unavailable"
+            lastResult = "stop_intent_save_failed"
             return
         }
         do {
             try pulseStore.stopByUser()
+            failedRegistrationID = nil
         } catch {
             statusMessage = "停止意图未能保存；不能声称已停止。"
             lastResult = "stop_intent_save_failed"

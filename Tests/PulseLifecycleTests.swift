@@ -241,6 +241,41 @@ final class PulseLifecycleTests: XCTestCase {
         XCTAssertEqual(PulseReconciliationPolicy.decide(facts(desired: state.monitoringDesired, present: false, observedCount: nil)), .idle)
     }
 
+    func testFailedRegistrationCommitCannotRecoverUntilExplicitStopAndNewStart() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try PulseExperimentStore(directory: directory)
+        let initial = try startedState()
+        try store.update { $0 = initial }
+        // The extension can establish the interval before registration finishes.
+        try store.update { snapshot in
+            snapshot.markIntervalStarted(id: firstID, at: dayStart, calendar: utcCalendar)
+            snapshot.markRegistrationFailed(id: firstID, errorCode: "shared_diagnostic_write_failed")
+        }
+        let reopened = try PulseExperimentStore(directory: directory)
+        var failed = try reopened.read()
+        XCTAssertEqual(failed.phase, .failed)
+        XCTAssertEqual(failed.safeErrorCode, "shared_diagnostic_write_failed")
+        XCTAssertTrue(failed.monitoringDesired)
+        XCTAssertEqual(PulseReconciliationPolicy.decide(facts(
+            desired: failed.monitoringDesired, phase: failed.phase, present: false, observedCount: nil
+        )), .holdFailure)
+        XCTAssertEqual(failed.receive(eventName: PulsePlan.eventName(for: 5),
+                                      activityName: PulsePlan.activityName(for: firstID),
+                                      at: dayStart.addingTimeInterval(300), calendar: utcCalendar), .stale)
+        try reopened.stopByUser()
+        XCTAssertFalse(try store.read().monitoringDesired)
+        try store.update {
+            $0.begin(id: secondID, selectedApplicationCount: 2, plan: DayPulsePlan(intervalMinutes: 5),
+                     at: dayStart.addingTimeInterval(600), repeatsDaily: true)
+            $0.markRegistered(id: secondID)
+            $0.markRegistrationFailed(id: firstID, errorCode: "shared_diagnostic_write_failed")
+        }
+        let replacement = try reopened.read()
+        XCTAssertEqual(replacement.phase, .registered)
+        XCTAssertNil(replacement.safeErrorCode)
+    }
+
     func testLegacySnapshotMigratesToDesiredButNonrecurringAndPartialNewKeysFailClosed() throws {
         let legacy = """
         {"experimentID":"\(firstID)","generation":1,"phase":"registered","selectedApplicationCount":2,

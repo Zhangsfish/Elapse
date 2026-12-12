@@ -8,6 +8,7 @@ struct TutorialArtwork: View {
     let frame: TutorialFrame
     @Environment(\.colorScheme) private var scheme
     private var blue: Color { EverPalette.tide(scheme) }
+    private var startInk: Color { scheme == .dark ? EverPalette.ink : .white }
 
     var body: some View {
         ZStack {
@@ -89,8 +90,8 @@ struct TutorialArtwork: View {
                 Capsule().fill(blue.opacity(0.12)).opacity(frame.monitoringProgress)
                 HStack(spacing: 9) {
                     Image(systemName: "play.fill").font(.system(size: 13))
-                    drawingText("home.start", size: 16, weight: .semibold, color: .white)
-                }.padding(.horizontal, 25).foregroundStyle(.white)
+                    drawingText("home.start", size: 16, weight: .semibold, color: startInk)
+                }.padding(.horizontal, 25).foregroundStyle(startInk)
                     .opacity(1 - frame.monitoringProgress).scaleEffect(1 - 0.12 * frame.monitoringProgress)
                 HStack(spacing: 9) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(blue)
