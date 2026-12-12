@@ -5,6 +5,7 @@ struct QuickStartTutorialView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.colorScheme) private var scheme
     @State private var scene: TutorialScene = .chooseApps
 
     var body: some View {
@@ -12,7 +13,7 @@ struct QuickStartTutorialView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     Text(LocalizedStringKey(scene.titleKey))
-                        .font(.title2.bold()).multilineTextAlignment(.center)
+                        .font(.system(.title, design: .serif, weight: .semibold)).multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("tutorial-scene-title")
                     GeometryReader { geometry in
@@ -35,7 +36,7 @@ struct QuickStartTutorialView: View {
                     HStack(spacing: 8) {
                         ForEach(TutorialScene.allCases, id: \.rawValue) { item in
                             Capsule()
-                                .fill(item == scene ? Color.accentColor : Color.secondary.opacity(0.25))
+                                .fill(item == scene ? EverPalette.tide(scheme) : Color.secondary.opacity(0.25))
                                 .frame(width: item == scene ? 20 : 6, height: 6)
                         }
                     }
@@ -45,7 +46,7 @@ struct QuickStartTutorialView: View {
                 }
                 .padding(24).frame(maxWidth: 500).frame(maxWidth: .infinity)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(EverPalette.paper(scheme))
             .safeAreaInset(edge: .top) {
                 // The system toolbar caps text scaling (native audit reproduced
                 // on Skip). Keep the same top-trailing chrome in a growing header.
@@ -55,14 +56,14 @@ struct QuickStartTutorialView: View {
                     Spacer(minLength: 0)
                     Button("tutorial.skip") { dismiss() }
                         .font(.body).buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(EverPalette.tide(scheme))
                         .fixedSize(horizontal: true, vertical: true)
                         .padding(.horizontal, 8).padding(.vertical, 6)
                         .frame(minWidth: 44, minHeight: 44)
                         .accessibilityIdentifier("tutorial-skip")
                 }
                 .padding(.horizontal, 24).padding(.vertical, 8)
-                .background(Color(uiColor: .systemGroupedBackground))
+                .background(EverPalette.paper(scheme))
             }
             .safeAreaInset(edge: .bottom) {
                 AnyLayout(dynamicTypeSize.isAccessibilitySize
@@ -75,7 +76,7 @@ struct QuickStartTutorialView: View {
                     Button(scene == .today ? "tutorial.done" : "tutorial.next") {
                         if scene == .today { dismiss() } else { scene = scene.next }
                     }
-                    .buttonStyle(.borderedProminent).accessibilityIdentifier("tutorial-next")
+                    .buttonStyle(.borderedProminent).tint(EverPalette.ink).accessibilityIdentifier("tutorial-next")
                 }
                 .font(.body).controlSize(.large)
                 .frame(maxWidth: .infinity).padding(16).background(.regularMaterial)

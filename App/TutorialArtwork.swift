@@ -6,7 +6,8 @@ import SwiftUI
 struct TutorialArtwork: View {
     let scene: TutorialScene
     let frame: TutorialFrame
-    private let blue = Color.accentColor
+    @Environment(\.colorScheme) private var scheme
+    private var blue: Color { EverPalette.tide(scheme) }
 
     var body: some View {
         ZStack {
@@ -34,7 +35,7 @@ struct TutorialArtwork: View {
                     Spacer(minLength: 0)
                     ZStack {
                         Circle().stroke(blue.opacity(0.25), lineWidth: 1.5)
-                        Circle().fill(blue).opacity(chosen)
+                        Circle().fill(EverPalette.ink).opacity(chosen)
                         CheckStroke().trim(from: 0, to: chosen)
                             .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                             .padding(7)
@@ -162,7 +163,7 @@ struct TutorialArtwork: View {
                 for (index, height) in [24.0, 10, 39, 0, 62, 28, 48, 16].enumerated() {
                     let grown = height * frame.barGrowth(index)
                     let rect = CGRect(x: Double(index) * 32, y: 75 - grown, width: 17, height: grown)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(blue.opacity(0.8)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(index == 4 ? EverPalette.amber : blue.opacity(0.88)))
                 }
             }.frame(width: 250, height: 76).position(x: 170, y: 221)
             ForEach(0..<2) { row in

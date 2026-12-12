@@ -3,6 +3,34 @@ import XCTest
 @testable import ElapseCore
 
 final class TodayHourlyChartPlanTests: XCTestCase {
+    func testRepeatedHourHasTwoRealBarsAndFirstPeakWinsTie() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 1)))
+        let first = day.addingTimeInterval(3600)
+        let second = first.addingTimeInterval(3600)
+        let now = second.addingTimeInterval(1800)
+        let plan = TodayHourlyChartPlan(buckets: [first: 91, second: 91], now: now, calendar: calendar)
+        XCTAssertEqual(calendar.component(.hour, from: first), calendar.component(.hour, from: second))
+        XCTAssertTrue(plan.hasClockChange)
+        XCTAssertEqual(plan.bars.map(\.start), [first, second])
+        XCTAssertEqual(plan.peak?.start, first)
+        XCTAssertEqual(plan.hourTicks, [day, first, second])
+    }
+
+    func testSpringForwardSkipsMissingCivilHourAndKeepsPartialHour() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8)))
+        let now = day.addingTimeInterval(2 * 3600 + 600)
+        let plan = TodayHourlyChartPlan(buckets: [day: 30, day.addingTimeInterval(7200): 92],
+                                        now: now, calendar: calendar)
+        XCTAssertTrue(plan.hasClockChange)
+        XCTAssertEqual(plan.hourTicks.map { calendar.component(.hour, from: $0) }, [0, 1, 3])
+        XCTAssertEqual(plan.peak?.seconds, 92)
+        XCTAssertLessThan(try XCTUnwrap(plan.hourTicks.last), plan.end)
+    }
+
     func testOnlyObservedPositiveHoursAndTrueSeconds() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!

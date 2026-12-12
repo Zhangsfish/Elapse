@@ -23,10 +23,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Run existing and preflight unit tests
         run: python3 -m unittest discover -s scripts/tests -v
-      - name: Check frozen production trees, capture hashes, pages and metadata
-        run: python3 scripts/s03_preflight.py --output "$RUNNER_TEMP/s03-static-preflight.json"
+      - name: Check historical 0.1 assets and current privacy boundaries
+        run: python3 scripts/s03_preflight.py --historical-assets --output "$RUNNER_TEMP/s03-static-preflight.json"
       - uses: actions/upload-artifact@v4
         with:
           name: s03-static-preflight

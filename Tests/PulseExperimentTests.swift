@@ -5,7 +5,8 @@ import XCTest
 final class PulseExperimentTests: XCTestCase {
     private let firstID = "6bd15048-58f7-4da0-9738-f5cef9df1d12"
     private let secondID = "960e56ce-a607-49d4-9e0e-98d81101ce29"
-    private let callbackDate = Date(timeIntervalSince1970: 1_767_225_600)
+    private let callbackDate = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_767_225_600))
+        .addingTimeInterval(12 * 3600)
 
     // Legacy receipt tests isolate deduplication/scoping from the new interval
     // lifecycle guard. S01-B lifecycle tests exercise real start/anchor methods.
@@ -13,7 +14,7 @@ final class PulseExperimentTests: XCTestCase {
         state.markRegistered(id: id)
         state.scheduleRepeatsDaily = true
         state.intervalGeneration = 1
-        state.intervalCycleKey = "fixture"
+        state.intervalCycleKey = PulseCycle.key(for: callbackDate)
         state.intervalAnchor = callbackDate.addingTimeInterval(-1_500 * 60)
         state.lifecycleState = .active
     }
@@ -250,7 +251,7 @@ final class PulseExperimentTests: XCTestCase {
             $0.markRegistered(id: firstID)
             $0.scheduleRepeatsDaily = true
             $0.intervalGeneration = 1
-            $0.intervalCycleKey = "fixture"
+            $0.intervalCycleKey = PulseCycle.key(for: callbackDate)
             $0.intervalAnchor = callbackDate.addingTimeInterval(-1_500 * 60)
             $0.lifecycleState = .active
             _ = $0.receive(
@@ -269,5 +270,43 @@ final class PulseExperimentTests: XCTestCase {
 
         try Data("corrupt".utf8).write(to: directory.appendingPathComponent("experiment.json"))
         XCTAssertThrowsError(try second.read())
+        XCTAssertThrowsError(try first.update { $0.markRegistered(id: firstID) })
+        XCTAssertThrowsError(try second.read())
+        try second.stopByUser()
+        var stopped = try first.read()
+        XCTAssertEqual(stopped.phase, .stopped)
+        XCTAssertFalse(stopped.monitoringDesired)
+        XCTAssertNil(stopped.experimentID)
+        XCTAssertEqual(stopped.receive(eventName: PulsePlan.eventName(for: 5),
+                                       activityName: PulsePlan.activityName(for: firstID),
+                                       at: callbackDate), .stale)
+        try first.update { $0.begin(id: secondID, selectedApplicationCount: 2) }
+        XCTAssertEqual(try second.read().experimentID, secondID)
+    }
+
+    func testExplicitStopPreservesReadableHistoryAndNeverResetsOnIOErrors() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try PulseExperimentStore(directory: directory)
+        try store.update {
+            $0.begin(id: firstID, selectedApplicationCount: 2, plan: DayPulsePlan(intervalMinutes: 15))
+            $0.markRegistered(id: firstID)
+        }
+        try store.stopByUser()
+        let stopped = try store.read()
+        XCTAssertEqual(stopped.experimentID, firstID)
+        XCTAssertEqual(stopped.configurationIntervalMinutes, 15)
+        XCTAssertFalse(stopped.monitoringDesired)
+        XCTAssertEqual(stopped.lifecycleState, .stopped)
+
+        // An unreadable path must not be confused with a missing file.
+        let path = directory.appendingPathComponent("experiment.json")
+        try FileManager.default.removeItem(at: path)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.read())
+        XCTAssertThrowsError(try store.stopByUser())
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
     }
 }

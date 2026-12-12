@@ -49,10 +49,11 @@ final class ElapseModel: ObservableObject {
         refreshExperimentState()
         authorizationCancellable = AuthorizationCenter.shared.$authorizationStatus
             .dropFirst()
-            .sink { [weak self] newStatus in
+            .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.authorizationStatus = newStatus
+                    // A queued publisher event can predate a more recent regrant.
+                    self.authorizationStatus = AuthorizationCenter.shared.authorizationStatus
                     self.reconcileMonitoring()
                 }
             }
@@ -263,7 +264,7 @@ final class ElapseModel: ObservableObject {
     }
 
     var canStopExperiment: Bool {
-        pulseSnapshot.monitoringDesired || actualRegistrationPresent
+        pulseSnapshot.monitoringDesired || actualRegistrationPresent || pulseStoreStatus == "corrupt"
     }
 
     func updateSelection(_ newSelection: FamilyActivitySelection) {
@@ -272,9 +273,9 @@ final class ElapseModel: ObservableObject {
             return
         }
         guard newSelection != selection else { return }
-        selection = newSelection
         lastErrorCode = nil
-        let saved = persistSelection()
+        let saved = persistSelection(newSelection)
+        if saved { selection = newSelection }
         statusMessage = FoundationFeedback.selectionMessage(
             applicationCount: selection.applicationTokens.count,
             otherCount: selection.categoryTokens.count + selection.webDomainTokens.count,
@@ -312,9 +313,11 @@ final class ElapseModel: ObservableObject {
                 systemScheduleRepeatsDaily = nil
             }
         } catch {
-            pulseStoreStatus = "read_error"
+            pulseStoreStatus = error is DecodingError ? "corrupt" : "read_error"
             isMonitoring = false
-            actualRegistrationPresent = false
+            actualRegistrationPresent = center.activities.contains {
+                $0 == .elapseDaily || $0.rawValue.hasPrefix(PulsePlan.activityPrefix)
+            }
             observedRegisteredEventCount = nil
             systemScheduleRepeatsDaily = nil
         }
@@ -499,11 +502,6 @@ final class ElapseModel: ObservableObject {
             lastResult = "invalid_interval"
             return
         }
-        guard persistSelection() else {
-            statusMessage = "所选 App 未能保存；监控未启动。"
-            lastResult = "selection_save_failed"
-            return
-        }
         registerNewConfiguration(recoveryReason: nil)
     }
 
@@ -516,7 +514,7 @@ final class ElapseModel: ObservableObject {
             lastResult = "shared_diagnostic_unavailable"
             return
         }
-        guard persistSelection() else {
+        guard persistSelection(selection) else {
             lastResult = "selection_save_failed"
             statusMessage = "所选 App 未能保存；没有启动新登记。"
             return
@@ -633,16 +631,13 @@ final class ElapseModel: ObservableObject {
         lastAction = "stop_monitoring"
         lastErrorCode = nil
         refreshExperimentState()
-        guard let pulseStore, pulseStoreStatus == "ready" else {
+        guard let pulseStore else {
             statusMessage = "共享状态不可写，不能确认关闭自动恢复意图。"
             lastResult = "shared_diagnostic_unavailable"
             return
         }
-        let experimentID = pulseSnapshot.experimentID
         do {
-            try pulseStore.update { snapshot in
-                if let experimentID { snapshot.markStopped(id: experimentID) }
-            }
+            try pulseStore.stopByUser()
         } catch {
             statusMessage = "停止意图未能保存；不能声称已停止。"
             lastResult = "stop_intent_save_failed"
@@ -663,16 +658,16 @@ final class ElapseModel: ObservableObject {
         logger.notice("Monitoring stop returned; desired=\(self.pulseSnapshot.monitoringDesired, privacy: .public)")
     }
 
-    private func persistSelection() -> Bool {
+    private func persistSelection(_ candidate: FamilyActivitySelection) -> Bool {
         do {
-            let data = try PropertyListEncoder().encode(selection)
+            let data = try PropertyListEncoder().encode(candidate)
             UserDefaults.standard.set(data, forKey: selectionKey)
             guard UserDefaults.standard.data(forKey: selectionKey) == data else {
                 lastErrorCode = "READBACK"
                 logger.error("Selection save readback did not match")
                 return false
             }
-            logger.notice("Persisted opaque selection with \(self.selection.applicationTokens.count, privacy: .public) applications")
+            logger.notice("Persisted opaque selection with \(candidate.applicationTokens.count, privacy: .public) applications")
             return true
         } catch {
             lastErrorCode = FoundationFeedback.safeErrorCode(error)
