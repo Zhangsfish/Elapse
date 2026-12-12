@@ -23,6 +23,7 @@ struct ContentView: View {
     private var mayViewToday: Bool { appCount > 0 && model.hasFamilyAuthorization }
 
     private var monitoringStatus: HomeMonitoringStatus {
+        if !model.hasFamilyAuthorization && model.pulseStoreStatus != "corrupt" { return .needsPermission }
         guard model.pulseStoreStatus == "ready" else { return .needsAttention }
         if model.actualRegistrationPresent && !model.pulseSnapshot.monitoringDesired { return .needsAttention }
         return HomeMonitoringStatus.resolve(
@@ -48,6 +49,7 @@ struct ContentView: View {
     }
 
     private var statusDetailKey: LocalizedStringKey {
+        if monitoringStatus == .needsPermission { return "home.detail.permission" }
         if model.pulseStoreStatus == "corrupt" { return "home.detail.corrupt" }
         if model.pulseStoreStatus != "ready" { return "home.detail.unavailable" }
         if model.selection.applicationTokens.isEmpty && model.canStopExperiment && model.hasFamilyAuthorization {
@@ -151,9 +153,9 @@ struct ContentView: View {
 
     @ViewBuilder
     private var primaryAction: some View {
-        if model.pulseStoreStatus != "ready" && !model.canStopExperiment {
+        if model.hasFamilyAuthorization && model.pulseStoreStatus != "ready" && !model.canStopExperiment {
             Button("home.retry") { Task { await model.refreshState() } }.buttonStyle(.bordered)
-        } else if !model.hasFamilyAuthorization && model.pulseStoreStatus == "ready" {
+        } else if monitoringStatus == .needsPermission {
             Button {
                 Task { await model.requestFamilyAuthorization() }
             } label: {

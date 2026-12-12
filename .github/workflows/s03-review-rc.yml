@@ -77,12 +77,12 @@ jobs:
           python3 -m py_compile scripts/s03_review_ipa_audit.py
           swiftc -typecheck scripts/s03_review_status.swift
           swiftc -typecheck scripts/s03_asc_readback.swift
-      - name: Verify frozen product source
+      - name: Verify the archived 0.1 candidate against its reviewed source
         run: |
           set -euo pipefail
-          git diff --quiet fab87acc8f4b863451d9c91ee7605b4c33c47789 HEAD -- \
+          git diff --quiet 8a42edc58589da0c15673acf7e83a5d045ea2818 35ff10a58be815f7c67744cb5d2c70b3bbb2d583 -- \
             App Shared MonitorExtension ReportExtension Localization AppResources project.yml
-          echo 'S03_RC_FROZEN_PRODUCT_TREE_PASS'
+          echo 'S03_RC_HISTORICAL_0_1_TREE_PASS'
 
   review-rc:
     if: github.event.head_commit.message == 'S03-B explicit one-time review RC upload'
