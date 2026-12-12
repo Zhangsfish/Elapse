@@ -67,7 +67,7 @@ func getOne(_ path: String, bearer: String) throws -> [String: Any] {
 }
 
 let args = CommandLine.arguments
-guard args.count == 3,
+guard args.count == 4,
       let keyID = ProcessInfo.processInfo.environment["APP_STORE_CONNECT_KEY_ID"],
       let issuerID = ProcessInfo.processInfo.environment["APP_STORE_CONNECT_ISSUER_ID"] else {
     print("S00_TF_PROCESSING_STATUS_NOT_VERIFIED configuration")
@@ -100,11 +100,24 @@ do {
             ],
             bearer: token(key: key, keyID: keyID, issuerID: issuerID)
         )
+        guard builds.count <= 1 else { throw APIError() }
         if let item = builds.first,
            let buildID = item["id"] as? String,
            let attributes = item["attributes"] as? [String: Any],
            let state = attributes["processingState"] as? String {
             if state == "VALID" {
+                let release = try getOne(
+                    "builds/" + buildID + "/preReleaseVersion",
+                    bearer: token(key: key, keyID: keyID, issuerID: issuerID)
+                )
+                guard let version = release["attributes"] as? [String: Any],
+                      version["version"] as? String == args[3],
+                      attributes["version"] as? String == args[2],
+                      attributes["expired"] as? Bool == false else {
+                    print("S00_TF_BUILD_IDENTITY_NOT_VERIFIED")
+                    exit(1)
+                }
+                print("S00_TF_MARKETING_VERSION_VERIFIED=" + args[3])
                 let audience = attributes["buildAudienceType"] as? String ?? "UNKNOWN"
                 print("S00_TF_PROCESSING_STATUS_VALID build=" + args[2])
                 print("S00_TF_BUILD_AUDIENCE=" + audience)
@@ -146,10 +159,14 @@ do {
                 }
                 print("S00_TF_INTERNAL_GROUP_EXISTS=" + (internalGroupCount > 0 ? "TRUE" : "FALSE"))
                 print("S00_TF_BUILD_ASSIGNED_TO_INTERNAL_GROUP=" + (assigned ? "TRUE" : "FALSE"))
-                if !assigned || (internalState != "READY_FOR_BETA_TESTING" && internalState != "IN_BETA_TESTING") {
+                if assigned && ["READY_FOR_BETA_TESTING", "IN_BETA_TESTING"].contains(internalState) {
+                    exit(0)
+                }
+                if !["PROCESSING", "READY_FOR_BETA_TESTING", "IN_BETA_TESTING"].contains(internalState)
+                    || attempt == 29 || internalGroupCount == 0 {
                     exit(1)
                 }
-                exit(0)
+                print("S00_TF_INTERNAL_DISTRIBUTION_PENDING")
             }
             if state == "FAILED" || state == "INVALID" {
                 print("S00_TF_PROCESSING_STATUS_" + state + " build=" + args[2])

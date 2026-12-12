@@ -40,23 +40,48 @@ final class PulseExperimentStore {
         try withLock {
             var snapshot = try loadUnlocked()
             let result = change(&snapshot)
-            let bytes = try JSONEncoder().encode(snapshot)
-            try bytes.write(to: stateURL, options: .atomic)
-            #if os(iOS)
-            try fileManager.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                ofItemAtPath: stateURL.path
-            )
-            #endif
+            try saveUnlocked(snapshot)
             return result
         }
     }
 
+    /// Only an explicit user stop may replace undecodable state. A normal read,
+    /// callback, or transient I/O failure must never silently reset the store.
+    func stopByUser() throws {
+        try withLock {
+            var snapshot: PulseExperimentSnapshot
+            do {
+                snapshot = try loadUnlocked()
+            } catch is DecodingError {
+                snapshot = PulseExperimentSnapshot()
+            }
+            if let id = snapshot.experimentID {
+                snapshot.markStopped(id: id)
+            } else {
+                snapshot = PulseExperimentSnapshot()
+                snapshot.phase = .stopped
+            }
+            try saveUnlocked(snapshot)
+        }
+    }
+
+    private func saveUnlocked(_ snapshot: PulseExperimentSnapshot) throws {
+        let bytes = try JSONEncoder().encode(snapshot)
+        // Apply protection as part of the write. Reporting a failure after the
+        // rename could otherwise leave a committed start that the UI disowned.
+        #if os(iOS)
+        try bytes.write(to: stateURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try bytes.write(to: stateURL, options: .atomic)
+        #endif
+    }
+
     private func loadUnlocked() throws -> PulseExperimentSnapshot {
-        guard fileManager.fileExists(atPath: stateURL.path) else {
+        do {
+            return try JSONDecoder().decode(PulseExperimentSnapshot.self, from: Data(contentsOf: stateURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return PulseExperimentSnapshot()
         }
-        return try JSONDecoder().decode(PulseExperimentSnapshot.self, from: Data(contentsOf: stateURL))
     }
 
     private func withLock<T>(_ body: () throws -> T) throws -> T {

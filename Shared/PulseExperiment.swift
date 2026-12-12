@@ -381,7 +381,8 @@ struct PulseExperimentSnapshot: Codable, Equatable {
     mutating func receive(
         eventName: String,
         activityName: String,
-        at date: Date
+        at date: Date,
+        calendar: Calendar = .current
     ) -> PulseCallbackDecision {
         guard let callbackID = PulsePlan.experimentID(fromActivityName: activityName),
               callbackID == experimentID,
@@ -395,7 +396,11 @@ struct PulseExperimentSnapshot: Codable, Equatable {
             invalidCallbackCount += 1
             return .invalid
         }
-        guard scheduleRepeatsDaily, lifecycleState == .active, let intervalAnchor else {
+        // Delivery can precede today's start or yesterday's end. A repeating
+        // registration alone must never let yesterday's anchor qualify a pulse.
+        guard scheduleRepeatsDaily, lifecycleState == .active, let intervalAnchor,
+              intervalGeneration > 0, !authorizationWasBlocked,
+              intervalCycleKey == PulseCycle.key(for: date, calendar: calendar) else {
             unanchoredCallbackCount += 1
             return .unanchored
         }
@@ -431,13 +436,16 @@ struct PulseExperimentSnapshot: Codable, Equatable {
         activityName: String,
         intervalGeneration expectedIntervalGeneration: Int,
         errorCode: String?,
-        at date: Date
+        at date: Date,
+        calendar: Calendar = .current
     ) {
         guard let callbackID = PulsePlan.experimentID(fromActivityName: activityName),
               callbackID == experimentID,
               isCurrentRegistration,
               monitoringDesired,
               lifecycleState == .active,
+              !authorizationWasBlocked,
+              intervalCycleKey == PulseCycle.key(for: date, calendar: calendar),
               intervalGeneration == expectedIntervalGeneration,
               let minutes = PulsePlan.minutes(fromEventName: eventName),
               containsPlannedThreshold(minutes),

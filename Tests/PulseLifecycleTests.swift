@@ -86,8 +86,8 @@ final class PulseLifecycleTests: XCTestCase {
         XCTAssertTrue(state.markIntervalStarted(id: firstID, at: dayStart.addingTimeInterval(2), calendar: utcCalendar))
         let activity = PulsePlan.activityName(for: firstID)
         let event = PulsePlan.eventName(for: 5)
-        XCTAssertEqual(state.receive(eventName: event, activityName: activity, at: dayStart.addingTimeInterval(300)), .request(minutes: 5))
-        state.finishRequest(eventName: event, activityName: activity, intervalGeneration: 1, errorCode: nil, at: dayStart.addingTimeInterval(301))
+        XCTAssertEqual(state.receive(eventName: event, activityName: activity, at: dayStart.addingTimeInterval(300), calendar: utcCalendar), .request(minutes: 5))
+        state.finishRequest(eventName: event, activityName: activity, intervalGeneration: 1, errorCode: nil, at: dayStart.addingTimeInterval(301), calendar: utcCalendar)
         XCTAssertFalse(state.markIntervalStarted(id: firstID, at: dayStart.addingTimeInterval(3600), calendar: utcCalendar))
         XCTAssertEqual(state.intervalGeneration, 1)
         XCTAssertEqual(state.acceptedRequestCount, 1)
@@ -100,9 +100,47 @@ final class PulseLifecycleTests: XCTestCase {
         XCTAssertEqual(state.plannedEventCount, 299)
         XCTAssertTrue(state.receiptKeys.isEmpty)
         XCTAssertTrue(state.thresholds.isEmpty)
-        state.finishRequest(eventName: event, activityName: activity, intervalGeneration: 1, errorCode: nil, at: nextDay.addingTimeInterval(3))
+        state.finishRequest(eventName: event, activityName: activity, intervalGeneration: 1, errorCode: nil, at: nextDay.addingTimeInterval(3), calendar: utcCalendar)
         XCTAssertEqual(state.staleCompletionCount, 1)
         XCTAssertEqual(state.acceptedRequestCount, 0)
+    }
+
+    func testYesterdayCannotAuthorizeCallbacksOrCompletionsWhileTodayAwaitsStart() throws {
+        var state = try startedState()
+        state.markRegistered(id: firstID)
+        let calendar = utcCalendar
+        state.markIntervalStarted(id: firstID, at: dayStart, calendar: calendar)
+        let activity = PulsePlan.activityName(for: firstID)
+        let five = PulsePlan.eventName(for: 5)
+        let midnight = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: dayStart))
+        XCTAssertEqual(state.receive(eventName: five, activityName: activity,
+                                     at: midnight.addingTimeInterval(-1), calendar: calendar), .request(minutes: 5))
+        // Simulate both lifecycle callbacks delayed: registration and the old
+        // active flag remain present, but this is already a different day.
+        state.finishRequest(eventName: five, activityName: activity, intervalGeneration: 1,
+                            errorCode: nil, at: midnight, calendar: calendar)
+        XCTAssertEqual(state.staleCompletionCount, 1)
+        XCTAssertEqual(state.acceptedRequestCount, 0)
+        XCTAssertEqual(state.receive(eventName: PulsePlan.eventName(for: 10), activityName: activity,
+                                     at: midnight.addingTimeInterval(2), calendar: calendar), .unanchored)
+        XCTAssertEqual(state.receiptKeys.count, 1)
+        XCTAssertNil(state.thresholds[10])
+        XCTAssertTrue(state.markIntervalStarted(id: firstID, at: midnight.addingTimeInterval(4), calendar: calendar))
+        XCTAssertTrue(state.receiptKeys.isEmpty)
+        XCTAssertEqual(state.receive(eventName: five, activityName: activity,
+                                     at: midnight.addingTimeInterval(300), calendar: calendar), .request(minutes: 5))
+    }
+
+    func testSameDateInDifferentTimeZoneNeedsNewIntervalEvidence() throws {
+        var state = try startedState()
+        state.markRegistered(id: firstID)
+        state.markIntervalStarted(id: firstID, at: dayStart, calendar: utcCalendar)
+        var shifted = utcCalendar
+        shifted.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 3600))
+        XCTAssertEqual(state.receive(eventName: PulsePlan.eventName(for: 5),
+                                     activityName: PulsePlan.activityName(for: firstID),
+                                     at: dayStart.addingTimeInterval(300), calendar: shifted), .unanchored)
+        XCTAssertTrue(state.receiptKeys.isEmpty)
     }
 
     func testEndRecordsCallbackWithoutInventingNextInterval() throws {
@@ -125,13 +163,13 @@ final class PulseLifecycleTests: XCTestCase {
         XCTAssertEqual(state.unanchoredCallbackCount, 1)
         XCTAssertTrue(state.markIntervalStarted(id: firstID, at: dayStart.addingTimeInterval(65), calendar: utcCalendar))
         for minutes in [5, 15, 720] {
-            XCTAssertEqual(state.receive(eventName: PulsePlan.eventName(for: minutes), activityName: activity, at: dayStart.addingTimeInterval(120)), .premature)
+            XCTAssertEqual(state.receive(eventName: PulsePlan.eventName(for: minutes), activityName: activity, at: dayStart.addingTimeInterval(120), calendar: utcCalendar), .premature)
         }
         XCTAssertEqual(state.prematureCallbackCount, 3)
         XCTAssertTrue(state.receiptKeys.isEmpty)
         XCTAssertTrue(state.thresholds.isEmpty)
-        XCTAssertEqual(state.receive(eventName: PulsePlan.eventName(for: 5), activityName: activity, at: dayStart.addingTimeInterval(300)), .request(minutes: 5))
-        state.finishRequest(eventName: PulsePlan.eventName(for: 5), activityName: activity, intervalGeneration: 1, errorCode: nil, at: dayStart.addingTimeInterval(301))
+        XCTAssertEqual(state.receive(eventName: PulsePlan.eventName(for: 5), activityName: activity, at: dayStart.addingTimeInterval(300), calendar: utcCalendar), .request(minutes: 5))
+        state.finishRequest(eventName: PulsePlan.eventName(for: 5), activityName: activity, intervalGeneration: 1, errorCode: nil, at: dayStart.addingTimeInterval(301), calendar: utcCalendar)
         XCTAssertEqual(state.acceptedRequestCount, 1)
     }
 
@@ -201,6 +239,41 @@ final class PulseLifecycleTests: XCTestCase {
 
         state.markStopped(id: secondID)
         XCTAssertEqual(PulseReconciliationPolicy.decide(facts(desired: state.monitoringDesired, present: false, observedCount: nil)), .idle)
+    }
+
+    func testFailedRegistrationCommitCannotRecoverUntilExplicitStopAndNewStart() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try PulseExperimentStore(directory: directory)
+        let initial = try startedState()
+        try store.update { $0 = initial }
+        // The extension can establish the interval before registration finishes.
+        try store.update { snapshot in
+            snapshot.markIntervalStarted(id: firstID, at: dayStart, calendar: utcCalendar)
+            snapshot.markRegistrationFailed(id: firstID, errorCode: "shared_diagnostic_write_failed")
+        }
+        let reopened = try PulseExperimentStore(directory: directory)
+        var failed = try reopened.read()
+        XCTAssertEqual(failed.phase, .failed)
+        XCTAssertEqual(failed.safeErrorCode, "shared_diagnostic_write_failed")
+        XCTAssertTrue(failed.monitoringDesired)
+        XCTAssertEqual(PulseReconciliationPolicy.decide(facts(
+            desired: failed.monitoringDesired, phase: failed.phase, present: false, observedCount: nil
+        )), .holdFailure)
+        XCTAssertEqual(failed.receive(eventName: PulsePlan.eventName(for: 5),
+                                      activityName: PulsePlan.activityName(for: firstID),
+                                      at: dayStart.addingTimeInterval(300), calendar: utcCalendar), .stale)
+        try reopened.stopByUser()
+        XCTAssertFalse(try store.read().monitoringDesired)
+        try store.update {
+            $0.begin(id: secondID, selectedApplicationCount: 2, plan: DayPulsePlan(intervalMinutes: 5),
+                     at: dayStart.addingTimeInterval(600), repeatsDaily: true)
+            $0.markRegistered(id: secondID)
+            $0.markRegistrationFailed(id: firstID, errorCode: "shared_diagnostic_write_failed")
+        }
+        let replacement = try reopened.read()
+        XCTAssertEqual(replacement.phase, .registered)
+        XCTAssertNil(replacement.safeErrorCode)
     }
 
     func testLegacySnapshotMigratesToDesiredButNonrecurringAndPartialNewKeysFailClosed() throws {

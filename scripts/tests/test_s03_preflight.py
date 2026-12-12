@@ -103,7 +103,11 @@ class S03PreflightTests(unittest.TestCase):
         self.assertIn("STATIC_SOURCE_ONLY", inventory["basis"])
 
     def test_frozen_production_capture_hashes_and_preflight(self):
-        self.assertEqual(preflight.run()["status"], "PASS")
+        result = preflight.run(historical=True)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["production_freeze"], "HISTORICAL_0.1.0_ONLY")
+        with self.assertRaisesRegex(AssertionError, "Frozen production tree changed"):
+            preflight.run()
 
     def test_existing_ui_dismissal_wait_is_bounded_and_keeps_assertion(self):
         test_source = (ROOT / "UITests/S02PolishUITests.swift").read_text(encoding="utf-8")

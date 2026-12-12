@@ -2,7 +2,6 @@ import Charts
 import DeviceActivity
 import FamilyControls
 import ManagedSettings
-import OSLog
 import SwiftUI
 
 @main
@@ -15,7 +14,6 @@ struct ElapseReportExtension: DeviceActivityReportExtension {
 private struct TodayReportScene: DeviceActivityReportScene {
     let context: DeviceActivityReport.Context = .elapseToday
     let content: (TodayReportConfiguration) -> TodayReportView
-    private let logger = Logger(subsystem: "com.zhangsfish.elapse.report", category: "configuration")
 
     init() {
         content = { configuration in
@@ -26,9 +24,11 @@ private struct TodayReportScene: DeviceActivityReportScene {
     func makeConfiguration(
         representing data: DeviceActivityResults<DeviceActivityData>
     ) async -> TodayReportConfiguration {
-        logger.notice("Building hourly selected-app report configuration")
+        let observedAt = Date()
+        let calendar = Calendar.current
         var aggregation = TodayReportAggregation<ApplicationToken>()
         var deviceRecordCount = 0
+        var hasCurrentSegment = false
         var isCurrentIPhone = false
         var hasUnattributedActivity = false
         var lastUpdatedDate: Date?
@@ -39,17 +39,22 @@ private struct TodayReportScene: DeviceActivityReportScene {
             isCurrentIPhone = deviceData.device.model == .iPhone
             lastUpdatedDate = deviceData.lastUpdatedDate
             for await segment in deviceData.activitySegments {
+                let hourStart = segment.dateInterval.start
+                guard TodayReportAggregation<ApplicationToken>.includesHour(
+                    hourStart, now: observedAt, calendar: calendar
+                ) else { continue }
+                hasCurrentSegment = true
                 for await category in segment.categories {
                     for await applicationActivity in category.applications {
                         let duration = applicationActivity.totalActivityDuration
                         guard let token = applicationActivity.application.token else {
-                            if duration > 0 { hasUnattributedActivity = true }
+                            if duration != 0 { hasUnattributedActivity = true }
                             continue
                         }
                         aggregation.add(
                             application: token,
                             duration: duration,
-                            hourStart: segment.dateInterval.start
+                            hourStart: hourStart
                         )
                     }
                 }
@@ -59,16 +64,16 @@ private struct TodayReportScene: DeviceActivityReportScene {
         let state = TodayReportState.classify(
             deviceRecordCount: deviceRecordCount,
             isCurrentIPhone: isCurrentIPhone,
-            hasUnattributedActivity: hasUnattributedActivity,
-            totalDuration: aggregation.totalDuration
+            hasUnattributedActivity: hasUnattributedActivity || aggregation.hasInvalidDuration,
+            totalDuration: aggregation.totalDuration,
+            hasUsableInterval: hasCurrentSegment
         )
         guard state == .content else {
-            logger.notice("Report configuration completed without displayable selected-app activity")
             return TodayReportConfiguration(
                 state: state,
                 totalDuration: 0,
                 applications: [],
-                hourlyBuckets: [],
+                chart: TodayHourlyChartPlan(buckets: [:], now: observedAt, calendar: calendar),
                 lastUpdatedDate: state == .zeroUsage ? lastUpdatedDate : nil
             )
         }
@@ -76,19 +81,13 @@ private struct TodayReportScene: DeviceActivityReportScene {
         let applications = aggregation.byApplication
             .map { ApplicationUsage(token: $0.key, duration: $0.value) }
             .sorted { $0.duration > $1.duration }
-        let buckets = aggregation.byHour
-            .map { HourlyUsage(start: $0.key, duration: $0.value) }
-            .sorted { $0.start < $1.start }
-
-        let configuration = TodayReportConfiguration(
+        return TodayReportConfiguration(
             state: state,
             totalDuration: aggregation.totalDuration,
             applications: applications,
-            hourlyBuckets: buckets,
+            chart: TodayHourlyChartPlan(buckets: aggregation.byHour, now: observedAt, calendar: calendar),
             lastUpdatedDate: lastUpdatedDate
         )
-        logger.notice("Report configuration completed with \(applications.count, privacy: .public) opaque application rows and \(buckets.count, privacy: .public) hourly buckets")
-        return configuration
     }
 }
 
@@ -96,7 +95,7 @@ private struct TodayReportConfiguration {
     let state: TodayReportState
     let totalDuration: TimeInterval
     let applications: [ApplicationUsage]
-    let hourlyBuckets: [HourlyUsage]
+    let chart: TodayHourlyChartPlan
     let lastUpdatedDate: Date?
 }
 
@@ -107,169 +106,221 @@ private struct ApplicationUsage: Identifiable {
     var id: ApplicationToken { token }
 }
 
-private struct HourlyUsage: Identifiable {
-    let start: Date
-    let duration: TimeInterval
-
-    var id: Date { start }
-}
-
 private struct TodayReportView: View {
     let configuration: TodayReportConfiguration
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption) private var chartHeight = 136.0
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption) private var chartHeight: CGFloat = 156
+    @ScaledMetric(relativeTo: .largeTitle) private var totalSize: CGFloat = 54
 
-    private var appRowLayout: AnyLayout {
-        dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+    private var isDark: Bool { colorScheme == .dark }
+    private var paper: Color {
+        isDark ? Color(red: 0.063, green: 0.102, blue: 0.141)
+               : Color(red: 0.965, green: 0.961, blue: 0.941)
     }
-
-    private var chartPlan: TodayHourlyChartPlan {
-        TodayHourlyChartPlan(
-            buckets: Dictionary(
-                uniqueKeysWithValues: configuration.hourlyBuckets.map { ($0.start, $0.duration) }
-            ),
-            now: Date()
-        )
+    private var ink: Color {
+        isDark ? Color(red: 0.95, green: 0.96, blue: 0.94)
+               : Color(red: 0.063, green: 0.169, blue: 0.239)
+    }
+    private var tide: Color {
+        isDark ? Color(red: 0.45, green: 0.82, blue: 0.82)
+               : Color(red: 0.071, green: 0.4, blue: 0.467)
+    }
+    private var amber: Color {
+        isDark ? Color(red: 0.96, green: 0.675, blue: 0.408)
+               : Color(red: 0.76, green: 0.355, blue: 0.118)
+    }
+    private var rowLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                switch configuration.state {
-                case .unavailable:
+            VStack(alignment: .leading, spacing: 24) {
+                if configuration.state == .unavailable {
                     ContentUnavailableView(
                         "report.unavailable.title",
                         systemImage: "hourglass",
                         description: Text("report.unavailable.detail")
                     )
                     .frame(maxWidth: .infinity)
-                    .reportCard()
-                case .zeroUsage:
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("report.total")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text(durationText(0))
-                            .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-                            .monospacedDigit()
+                } else {
+                    summary
+                    if configuration.state == .content {
+                        Divider()
+                        hourly(configuration.chart)
+                        Divider()
+                        applications
+                    } else {
                         Text("report.zero")
-                            .font(.subheadline)
+                            .font(.body)
                             .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .reportCard()
-                case .content:
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("report.total")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text(durationText(configuration.totalDuration))
-                            .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-                            .monospacedDigit()
-                            .minimumScaleFactor(0.75)
-                        if let lastUpdatedDate = configuration.lastUpdatedDate {
-                            HStack(spacing: 4) {
-                                Text("report.updated")
-                                Text(lastUpdatedDate, format: .dateTime.hour().minute())
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .reportCard()
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("report.hourly").font(.headline)
-                        Chart(chartPlan.bars, id: \.start) { bucket in
-                            BarMark(
-                                x: .value(String(localized: "report.hour"), bucket.start, unit: .hour),
-                                y: .value(String(localized: "report.duration"), bucket.seconds),
-                                width: .fixed(11)
-                            )
-                            .foregroundStyle(Color.accentColor.opacity(0.75))
-                            .accessibilityLabel(bucket.start.formatted(.dateTime.hour()))
-                            .accessibilityValue(durationText(bucket.seconds))
-                        }
-                        .chartXScale(domain: chartPlan.start...chartPlan.end)
-                        .chartYScale(domain: 0...chartPlan.maximumSeconds)
-                        .chartXAxis {
-                            AxisMarks(values: .stride(by: .hour, count: 4)) { _ in
-                                AxisGridLine()
-                                AxisValueLabel(format: .dateTime.hour())
-                            }
-                        }
-                        .chartYAxis {
-                            AxisMarks(position: .leading, values: chartPlan.yAxisTicks) { value in
-                                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                                    .foregroundStyle(Color.secondary.opacity(0.2))
-                                AxisValueLabel {
-                                    if let seconds = value.as(Double.self) {
-                                        Text(durationText(seconds))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                        .frame(height: chartHeight)
-                        .accessibilityLabel(Text("report.hourly"))
-                        Text("report.hourlyNote")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .reportCard()
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("report.apps").font(.headline)
-                            .padding(.bottom, 8)
-                        ForEach(configuration.applications) { item in
-                            appRowLayout {
-                                Label(item.token)
-                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                                Text(durationText(item.duration))
-                                    .monospacedDigit()
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .padding(.vertical, 11)
-                            .accessibilityElement(children: .combine)
-                            if item.id != configuration.applications.last?.id {
-                                Divider()
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .reportCard()
                 }
                 Text("today.systemLoading")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 22)
+            .padding(.top, 20)
+            .padding(.bottom, 40)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(ink)
         }
-        .scrollIndicators(.hidden)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(paper)
+    }
+
+    private var summary: some View {
+        let total = durationText(configuration.totalDuration)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("report.total")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(tide)
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: total).fixedSize()
+                // Both supported duration formats separate hours and minutes
+                // with a space. Keep each number next to its own unit.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(total.split(separator: " "), id: \.self) { unit in
+                        Text(verbatim: String(unit))
+                            .minimumScaleFactor(0.68)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.system(size: totalSize, weight: .medium, design: .rounded))
+            .monospacedDigit()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: total))
+            if let updated = configuration.lastUpdatedDate {
+                rowLayout {
+                    Text("report.updated")
+                    if Calendar.current.isDate(updated, inSameDayAs: configuration.chart.start) {
+                        Text(updated, format: .dateTime.hour().minute())
+                    } else {
+                        Text(updated, format: .dateTime.month().day().hour().minute())
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func hourly(_ plan: TodayHourlyChartPlan) -> some View {
+        let peak = plan.peak
+        let width = max(5, min(20, 162 / max(1, plan.end.timeIntervalSince(plan.start) / 3600)))
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("report.hourly")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Chart(plan.bars, id: \.start) { bucket in
+                BarMark(
+                    x: .value(String(localized: "report.hour"), bucket.start, unit: .hour),
+                    y: .value(String(localized: "report.duration"), bucket.seconds),
+                    width: .fixed(CGFloat(width))
+                )
+                .cornerRadius(3)
+                .foregroundStyle(bucket.start == peak?.start ? amber : tide)
+                .accessibilityLabel(hourLabel(bucket.start, plan: plan))
+                .accessibilityValue(durationText(bucket.seconds))
+            }
+            .chartXScale(domain: plan.start...plan.end)
+            .chartYScale(domain: 0...plan.maximumSeconds)
+            .chartXAxis {
+                AxisMarks(values: plan.hourTicks) { tick in
+                    AxisValueLabel {
+                        if let date = tick.as(Date.self) {
+                            VStack(spacing: 1) {
+                                Text(date, format: .dateTime.hour())
+                                if plan.repeatedHourStarts.contains(date) {
+                                    Text(date, format: .dateTime.timeZone(.localizedGMT(.short)))
+                                }
+                            }
+                            .font(.caption2.monospacedDigit())
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: plan.yAxisTicks) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 4]))
+                        .foregroundStyle(ink.opacity(0.22))
+                    AxisValueLabel {
+                        if let seconds = value.as(Double.self) {
+                            Text(durationText(seconds))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .frame(height: chartHeight)
+            .accessibilityLabel(Text("report.hourly"))
+            if let peak {
+                rowLayout {
+                    HStack(spacing: 7) {
+                        Circle().fill(amber).frame(width: 8, height: 8).accessibilityHidden(true)
+                        Text("report.peak").foregroundStyle(.secondary)
+                    }
+                    if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                    Text(verbatim: "\(hourLabel(peak.start, plan: plan)) · \(durationText(peak.seconds))")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                }
+                .font(.subheadline)
+                .accessibilityElement(children: .combine)
+            }
+            Text("report.hourlyNote")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func hourLabel(_ date: Date, plan: TodayHourlyChartPlan) -> String {
+        if plan.hasClockChange {
+            return date.formatted(.dateTime.hour().timeZone(.localizedGMT(.short)))
+        }
+        return date.formatted(.dateTime.hour())
+    }
+
+    private var applications: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("report.apps")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(configuration.applications) { item in
+                VStack(alignment: .leading, spacing: 9) {
+                    rowLayout {
+                        Label(item.token)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                        Text(durationText(item.duration))
+                            .font(.body.weight(.medium).monospacedDigit())
+                            .foregroundStyle(tide)
+                            .layoutPriority(1)
+                    }
+                    // Width is the fraction of all selected-app time, never a goal.
+                    GeometryReader { proxy in
+                        Capsule().fill(tide.opacity(0.12))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(tide)
+                                    .frame(width: proxy.size.width * CGFloat(item.duration / configuration.totalDuration))
+                            }
+                    }
+                    .frame(height: 4)
+                    .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 
     private func durationText(_ duration: TimeInterval) -> String {
         UsageDurationFormatter.format(duration, language: .forBundle())
-    }
-}
-
-private extension View {
-    func reportCard() -> some View {
-        padding(20)
-            .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 20)
-            )
     }
 }
 

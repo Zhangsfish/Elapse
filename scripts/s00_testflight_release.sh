@@ -46,7 +46,7 @@ trap 'rm -rf "$secret_dir"' EXIT
 printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$key_file"
 chmod 600 "$key_file"
 
-version="0.1.0"
+version="0.2.0"
 build_number="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
 archive_path="$RUNNER_TEMP/S00-Everwhile-TestFlight.xcarchive"
 export_path="$RUNNER_TEMP/S00-Everwhile-TestFlight-export"
@@ -102,6 +102,7 @@ for extension in \
   test -f "$info"
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = "$expected_id"
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$info")" = "$expected_display"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "$version"
   test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "$build_number"
 done
 python3 scripts/s00_archive_inspect.py "$archive_path" --require-distribution-metadata
@@ -139,8 +140,9 @@ if (cd "$secret_dir" && xcrun altool --upload-app -f "$ipa" -t ios \
   --apiKey "$APP_STORE_CONNECT_KEY_ID" --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID") \
   > "$upload_log" 2>&1; then
   echo "S00_TF_UPLOAD_ACCEPTED version=$version build=$build_number code_sha=$code_sha"
-  if ! swift scripts/s00_testflight_status.swift "$key_file" "$build_number"; then
-    echo 'S00_TF_UPLOAD_ACCEPTED_PROCESSING_UNCONFIRMED'
+  if ! swift scripts/s00_testflight_status.swift "$key_file" "$build_number" "$version"; then
+    echo 'S00_TF_UPLOAD_ACCEPTED_PROCESSING_OR_GROUP_UNCONFIRMED'
+    exit 1
   fi
 else
   result=$?

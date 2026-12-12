@@ -127,11 +127,16 @@ def check_privacy(root):
     return inventories
 
 
-def run(root=ROOT):
+# A new build must never inherit screenshot approval from the first release.
+RELEASE_010 = "35ff10a58be815f7c67744cb5d2c70b3bbb2d583"
+
+
+def run(root=ROOT, *, historical=False):
     provenance = json.loads((root / "store-assets/captures/en/PROVENANCE.json").read_text())
     assert set(provenance["production_trees"]) == set(PROTECTED)
+    revision = RELEASE_010 if historical else "HEAD"
     for path, expected in provenance["production_trees"].items():
-        actual = subprocess.check_output(["git", "rev-parse", "HEAD:" + path], cwd=root, text=True).strip()
+        actual = subprocess.check_output(["git", "rev-parse", revision + ":" + path], cwd=root, text=True).strip()
         assert actual == expected, "Frozen production tree changed: " + path
     captures = json.loads((root / "store-assets/captures/en/CAPTURES.json").read_text())
     rendered = json.loads((root / "store-assets/RENDER_MANIFEST_EN.json").read_text())
@@ -143,11 +148,11 @@ def run(root=ROOT):
         assert frame["source_sha"] == provenance["source_sha"]
         assert frame["in_phone_overlay"] is None
     bilingual = bilingual_asset_checks.check(root / "store-assets", require_chinese=(root / "store-assets/RENDER_MANIFEST_ZH_HANS.json").exists())
-    return {"status": "PASS", "production_freeze": "PASS", "bilingual_assets": bilingual,
+    return {"status": "PASS", "production_freeze": "HISTORICAL_0.1.0_ONLY" if historical else "PASS", "bilingual_assets": bilingual,
             "capture_source_sha": provenance["source_sha"],
             "metadata_counts": metadata_counts((root / "docs/APP_STORE_METADATA.md").read_text(encoding="utf-8")),
             "public_pages": check_pages(root / "public-pages"), "privacy_inventory": check_privacy(root),
-            "portal_assigned": "NOT_REQUIRED_FOR_RELEASE_OPTIONAL_OWNER_READBACK",
+            "portal_assigned": "NOT_VERIFIED_BY_STATIC_PREFLIGHT",
             "app_privacy_answers": "DATA_NOT_COLLECTED_RECOMMENDED_OWNER_ASC_ATTESTATION",
             "app_review_submission": "NOT_RUN_NOT_AUTHORIZED"}
 
@@ -155,8 +160,9 @@ def run(root=ROOT):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--historical-assets", action="store_true", help="Check 0.1 assets only, never approve new store metadata")
     args = parser.parse_args()
-    result = run()
+    result = run(historical=args.historical_assets)
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))

@@ -14,4 +14,4 @@ trap 'rm -rf "$secret_dir"' EXIT
 key_file="$secret_dir/AuthKey.p8"
 printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$key_file"
 chmod 600 "$key_file"
-swift scripts/s00_testflight_status.swift "$key_file" "$BUILD_NUMBER"
+swift scripts/s00_testflight_status.swift "$key_file" "$BUILD_NUMBER" "0.2.0"

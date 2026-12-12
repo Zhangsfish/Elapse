@@ -71,9 +71,9 @@ class CloseoutTests(unittest.TestCase):
                          ("0.1.0", "92.1", "VALID", "APP_STORE_ELIGIBLE"))
         self.assertTrue(next(r for r in records if "build92_1Associated" in r)["build92_1Associated"])
 
-    def test_operational_distribution_gate_is_not_optional_ui_gate(self):
-        result = s03_preflight.run()
-        self.assertEqual(result["portal_assigned"], "NOT_REQUIRED_FOR_RELEASE_OPTIONAL_OWNER_READBACK")
+    def test_static_review_cannot_infer_portal_assignment(self):
+        result = s03_preflight.run(historical=True)
+        self.assertEqual(result["portal_assigned"], "NOT_VERIFIED_BY_STATIC_PREFLIGHT")
         doc = (ROOT / "docs/APP_STORE_OWNER_CHECKLIST.md").read_text(encoding="utf-8")
         self.assertIn("92.1 exact App Store IPA", doc)
         self.assertIn("does not assert the unread Portal UI", doc)
